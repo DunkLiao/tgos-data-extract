@@ -47,7 +47,11 @@ flowchart TD
 
 ```text
 tgos-data-extract/
+├── .gitignore                         # 忽略 .env、*.csv、data/、dist/、*.db 等
 ├── README.md                          # 本操作手冊
+├── docs/                              # 操作手冊簡報與 PDF
+│   ├── TGOS_使用者操作手冊.pptx
+│   └── TGOS_使用者操作手冊.pdf
 ├── frontend/                          # 前端：TGOS 自動上傳工具
 │   ├── app.py                         # TTK 圖形介面主程式
 │   ├── tgos_uploader.py               # Playwright CDP 自動化上傳核心與 CLI
@@ -56,8 +60,6 @@ tgos-data-extract/
 │   ├── TGOS_Address_Uploader.spec     # PyInstaller 設定檔
 │   ├── requirements.txt               # 前端 Python 相依套件
 │   ├── .env.example                   # APIKEY 設定範例檔
-│   ├── Address.csv                    # 門牌輸入範例檔（3 筆）
-│   ├── Address_100.csv                # 門牌輸入範例檔（100 筆，存在時預設載入）
 │   ├── assets/                        # 應用程式圖示
 │   ├── screenshots/                   # 自動儲存的填表與送出結果截圖
 │   └── dist/
@@ -72,7 +74,6 @@ tgos-data-extract/
     ├── TGOS_Result_Extractor.spec     # PyInstaller 設定檔
     ├── requirements.txt               # 後端 Python 相依套件
     ├── .env.example                   # Gmail / 輸出 / 資料庫設定範例檔
-    ├── Address_Finish.csv             # TGOS 成果 CSV 範例檔（存在時預設載入）
     ├── assets/                        # 應用程式圖示
     ├── src/                           # 核心模組
     │   ├── config.py                  # 環境變數讀取與 .env 寫入
@@ -98,6 +99,8 @@ tgos-data-extract/
     └── dist/
         └── TGOS_Result_Extractor.exe  # 免安裝執行檔
 ```
+
+> **註**：門牌輸入與成果 `.csv` 檔皆已由 `.gitignore` 排除，不隨專案入庫，請依下方格式規範自行準備。
 
 ---
 
@@ -203,7 +206,7 @@ flowchart TD
 - **必要欄位**：標題列須包含 `id` 與 `Address`（可附帶空的 `Response_Address,Response_X,Response_Y` 欄位）。
 - **支援編碼**：`utf-8-sig`、`utf-8`、`cp950`、`big5`（建議使用 UTF-8）。
 - **每日筆數上限**：TGOS 每日上限為 `10,000` 筆，若超過該筆數，介面會顯示橘色提示警告。
-- **檔案範例**（參考 `frontend/Address.csv`）：
+- **檔案格式範例**（專案未隨附 CSV，請依下方格式自行建立；`*.csv` 已列入 `.gitignore`）：
   ```csv
   id,Address,Response_Address,Response_X,Response_Y
   1,新北市中和區平河里1鄰連城路260號1樓,,,
@@ -216,7 +219,7 @@ flowchart TD
    - 點擊「**開啟 `.env`**」，將 `TGOS_APIKEY=請填入你的APIKEY` 替換為真實的 TGOS APIKEY 並存檔。
    - 回到程式點擊「**重新讀取**」，狀態變為綠字即代表就緒。
 2. **選擇門牌 CSV 檔案（區塊 2）**
-   - 若同層目錄存在 `Address_100.csv`，程式啟動時會自動預選；否則點擊「**選擇 CSV 檔案...**」選取檔案。
+   - 點擊「**選擇 CSV 檔案...**」選取自行準備的門牌 CSV 檔案（若同層自行放置 `Address_100.csv` 亦會自動預選）。
    - 系統會即時驗證欄位、編碼與資料筆數。
 3. **確認上傳參數（區塊 3）**
    - 坐標系統固定為 `EPSG:4326 (WGS84)` 國際通用，其餘比對規則維持 TGOS 網頁預設值。
@@ -232,14 +235,15 @@ flowchart TD
 ```powershell
 cd frontend
 
+# 請將 your_addresses.csv 替換為自行準備的門牌 CSV 路徑
 # 測試模式（僅填表與截圖，不送出）
-python tgos_uploader.py Address_100.csv --dry-run
+python tgos_uploader.py your_addresses.csv --dry-run
 
 # 測試模式並允許使用佔位測試 APIKEY，執行後自動關閉瀏覽器
-python tgos_uploader.py Address_100.csv --dry-run --allow-placeholder-key --close-after
+python tgos_uploader.py your_addresses.csv --dry-run --allow-placeholder-key --close-after
 
 # 正式上傳
-python tgos_uploader.py Address_100.csv
+python tgos_uploader.py your_addresses.csv
 ```
 
 ---
@@ -286,7 +290,7 @@ flowchart TD
 
 #### 分頁三：本機 CSV 解析與資料庫同步
 - **A. 本機成果檔解析 (`--parse-file`)**：
-  - 不需設定 Gmail 即可直接解析本機已下載的 TGOS 成果檔（若存在 `Address_Finish.csv` 會自動預選）。
+  - 不需設定 Gmail 即可點選「**選擇 CSV 檔案...**」直接解析本機已下載的 TGOS 成果檔（若同層自行放置 `Address_Finish.csv` 亦會自動預選）。
   - 點擊「**開始解析並匯出**」，會依據「Gmail 同步」分頁勾選的 SQLite / Access / 強制重跑設定寫入資料庫並匯出至 `data/parsed/`。
 - **B. SQLite 同步至 Access (`--sync-to-access`)**：
   - 將現有 `tgos_results.db` 內所有批次補同步匯入 `tgos_results.accdb`（採用 Upsert 邏輯，可重複執行不會產生重複資料）。
@@ -347,8 +351,8 @@ python main.py --once --force
 # 定時輪詢（可透過 --interval 指定秒數，預設讀取 .env）
 python main.py --watch --interval 300
 
-# 離線解析本機已下載的 TGOS 成果檔（不需 Gmail 設定）
-python main.py --parse-file Address_Finish.csv
+# 離線解析本機已下載的 TGOS 成果檔（不需 Gmail 設定，請替換為本機 TGOS 成果 CSV 路徑）
+python main.py --parse-file path\to\your_tgos_result.csv
 
 # 將 SQLite 內所有批次同步匯入 Access
 python main.py --sync-to-access

@@ -40,8 +40,8 @@ build_exe.bat
 ## 使用方式
 
 ```powershell
-# 只解析本機已下載的成果檔（不需 Gmail 設定）
-python main.py --parse-file Address_Finish.csv
+# 只解析本機已下載的成果檔（不需 Gmail 設定；本專案未隨附 CSV，請替換為實際檔案路徑）
+python main.py --parse-file path\to\your_tgos_result.csv
 
 # 預覽會處理哪些信件與連結（不下載、不寫入）
 python main.py --dry-run
