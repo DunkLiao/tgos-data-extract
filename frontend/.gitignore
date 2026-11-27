@@ -1,0 +1,25 @@
+# 環境設定與憑證（保留範例檔）
+.env
+.env.*
+*.env
+!.env.example
+
+# 門牌 CSV 資料（含範例檔）
+*.csv
+
+# 瀏覽器設定檔與截圖
+.browser_profile/
+.chrome_profile/
+screenshots/
+
+# 打包建置產物與暫存檔
+build/
+dist/
+*.tmp
+
+# Python 快取、虛擬環境與測試暫存
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/

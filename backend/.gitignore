@@ -1,0 +1,30 @@
+# 環境設定與憑證（保留範例檔）
+.env
+.env.*
+*.env
+!.env.example
+
+# 輸出資料與門牌/成果 CSV（含範例檔）
+data/
+*.csv
+
+# 資料庫、原始信件與日誌（防誤放於非預設目錄）
+*.db
+*.db-wal
+*.db-shm
+*.accdb
+*.laccdb
+*.eml
+*.log
+
+# 打包建置產物與暫存檔
+build/
+dist/
+*.tmp
+
+# Python 快取、虛擬環境與測試暫存
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/

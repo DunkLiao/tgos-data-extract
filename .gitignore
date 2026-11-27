@@ -1,0 +1,42 @@
+# 環境設定與憑證（保留範例檔）
+.env
+.env.*
+*.env
+!.env.example
+
+# 門牌與成果資料（含測試/範例 CSV）
+*.csv
+
+# Python 快取、虛擬環境與測試暫存
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# 打包建置產物與暫存檔
+build/
+dist/
+*.tmp
+
+# 資料庫、原始信件與日誌（防誤放於非預設目錄）
+*.db
+*.db-wal
+*.db-shm
+*.accdb
+*.laccdb
+*.eml
+*.log
+
+# Office 暫存鎖定檔
+~$*.pptx
+~$*.xlsx
+~$*.docx
+
+# 作業系統與編輯器設定
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp
