@@ -1,0 +1,24 @@
+{
+  "name": "tgos-tutorial-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remotion tutorial video for TGOS Batch Address Geocoding Automation Suite",
+  "scripts": {
+    "dev": "remotion studio",
+    "audio": "python scripts/generate_audio.py",
+    "render": "remotion render src/index.ts TgosTutorial out/TGOS_完整操作教學.mp4 --codec=h264 --image-format=jpeg --jpeg-quality=90",
+    "thumbnail": "remotion still src/index.ts YoutubeThumbnail out/TGOS_YouTube_Thumbnail.png",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.547",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.547"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/react": "^18.3.12",
+    "typescript": "^5.9.3"
+  }
+}

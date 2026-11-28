@@ -1,0 +1,10 @@
+# Node.js 相依套件與 Remotion 快取
+node_modules/
+.remotion/
+
+# 影片與縮圖算圖輸出（可透過 npm run render / npm run thumbnail 重新產出）
+out/
+*.mp4
+
+# 自動合成之 TTS 語音 MP3 與暫存檔（可透過 npm run audio 重新產生）
+public/audio/

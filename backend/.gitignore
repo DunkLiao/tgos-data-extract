@@ -15,6 +15,7 @@ data/
 *.accdb
 *.laccdb
 *.eml
+*.msg
 *.log
 
 # 打包建置產物與暫存檔

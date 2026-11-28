@@ -26,7 +26,15 @@ dist/
 *.accdb
 *.laccdb
 *.eml
+*.msg
 *.log
+
+# Node.js / Remotion 影片專案快取與媒體產物（可透過指令重新產生）
+node_modules/
+.remotion/
+video/out/
+video/public/audio/
+*.mp4
 
 # Office 暫存鎖定檔
 ~$*.pptx
