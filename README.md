@@ -5,7 +5,7 @@
 1. **前端上傳工具（`frontend` / `TGOS_Address_Uploader.exe`）**
    透過本機正常 Chrome / Edge 瀏覽器（CDP 除錯埠 `9333`）輔助完成 TGOS 會員 / Google 登入後，自動填入 `TGOS_APIKEY`、選取 `EPSG:4326` (WGS84) 坐標系統、掛載門牌 CSV、自動處理確認與結果彈窗，並留存操作前後截圖。
 2. **後端擷取與解析工具（`backend` / `TGOS_Result_Extractor.exe`）**
-   透過 Gmail IMAP 自動搜尋 TGOS 結果通知信、擷取內文下載連結、下載成果 CSV 並另存新檔、解析比對狀態（單筆成功／多筆候選／查無門牌）、匯出標準化 CSV / JSON / 統計摘要，並同步寫入 **SQLite**（`tgos_results.db`）與 **Microsoft Access**（`tgos_results.accdb`），同時內建資料庫檢視器與離線本機解析功能。
+   支援 **Gmail IMAP** 與 **本機傳統版桌面 Outlook（Classic Outlook / COM）** 雙來源切換，自動搜尋 TGOS 結果通知信、擷取內文下載連結、下載成果 CSV 並另存新檔、解析比對狀態（單筆成功／多筆候選／查無門牌）、匯出標準化 CSV / JSON / 統計摘要，並同步寫入 **SQLite**（`tgos_results.db`）與 **Microsoft Access**（`tgos_results.accdb`），同時內建資料庫檢視器與離線本機解析功能。
 
 ---
 
@@ -30,9 +30,9 @@ flowchart TD
     A["準備門牌 CSV 檔案\n(必要欄位: id, Address)"] --> B["前端工具\nTGOS_Address_Uploader"]
     B --> C["開啟正常 Chrome / Edge (CDP 9333)\n完成 Google / TGOS 會員登入"]
     C --> D["自動填入 APIKEY 與 EPSG:4326\n掛載 CSV 並送出批次比對"]
-    D --> E["TGOS 伺服器進行批次比對\n完成後寄發通知信至 Gmail"]
+    D --> E["TGOS 伺服器進行批次比對\n完成後寄發通知信至信箱\n(Gmail / 本機 Outlook)"]
     E --> F["後端工具\nTGOS_Result_Extractor"]
-    F --> G["透過 Gmail IMAP 搜尋通知信\n並擷取 CSV 下載連結"]
+    F --> G["透過 Gmail IMAP 或本機 Outlook 搜尋通知信\n並擷取 CSV 下載連結"]
     G --> H["下載成果 CSV 並解析比對狀態\n(matched / multiple / not_found)"]
     H --> I["匯出標準化檔案\n*_parsed.csv / *_parsed.json / *_summary.json"]
     H --> J["寫入資料庫\nSQLite (.db) 與 Access (.accdb)"]
@@ -73,11 +73,12 @@ tgos-data-extract/
     ├── build_exe.bat                  # PyInstaller 打包執行檔腳本
     ├── TGOS_Result_Extractor.spec     # PyInstaller 設定檔
     ├── requirements.txt               # 後端 Python 相依套件
-    ├── .env.example                   # Gmail / 輸出 / 資料庫設定範例檔
+    ├── .env.example                   # 收信來源 (Gmail/Outlook) / 輸出 / 資料庫設定範例檔
     ├── assets/                        # 應用程式圖示
     ├── src/                           # 核心模組
     │   ├── config.py                  # 環境變數讀取與 .env 寫入
     │   ├── gmail_client.py            # Gmail IMAP 搜尋與信件讀取
+    │   ├── outlook_client.py          # 本機 Classic Outlook (COM/MAPI) 搜尋與讀取
     │   ├── link_extractor.py          # 信件內文連結與到期日擷取
     │   ├── file_downloader.py         # 成果 CSV 下載與內容驗證
     │   ├── tgos_parser.py             # 成果 CSV 解析（單筆/多筆/找不到）
@@ -89,7 +90,7 @@ tgos-data-extract/
     ├── tests/
     │   └── test_backend.py            # 後端單元測試
     ├── data/                          # 執行時自動建立的資料輸出目錄
-    │   ├── emails/                    # 原始 .eml 與 .metadata.json
+    │   ├── emails/                    # 原始信件 (.eml / .msg) 與 .metadata.json
     │   ├── downloads/                 # 下載之原始成果 CSV
     │   ├── parsed/                    # 解析後之 CSV / JSON / 摘要 JSON
     │   ├── logs/backend.log           # 執行紀錄檔
@@ -114,12 +115,9 @@ tgos-data-extract/
 ### 2. TGOS APIKEY 申請
 - 須具備 TGOS 會員帳號，並向 TGOS 申請審核通過之「批次門牌地址比對 APIKEY」。
 
-### 3. Gmail IMAP 與應用程式密碼設定（後端收信必備）
-由於 Google 不允許直接使用一般帳號密碼透過 IMAP 登入，請依下列步驟取得 16 碼應用程式密碼：
-1. 前往 **Google 帳號** → **安全性** → 開啟「**兩步驟驗證**」。
-2. 於 Google 帳號搜尋「**應用程式密碼**」，建立一組新的應用程式密碼（16 碼英數字）。
-3. 開啟 **Gmail 網頁版** → 右上角齒輪「設定」→「查看所有設定」→「**轉寄和 POP/IMAP**」→ 確認已「**啟用 IMAP**」並儲存變更。
-4. 將 Gmail 帳號與 16 碼應用程式密碼填入後端 `.env`（程式會自動忽略密碼中的空白字元）。
+### 3. 收信來源設定（Gmail IMAP 或本機 Classic Outlook）
+- **Gmail（IMAP）**：由於 Google 不允許直接使用一般帳號密碼透過 IMAP 登入，請先開啟「兩步驟驗證」並建立 16 碼「應用程式密碼」填入後端 `.env`，並確認 Gmail 已啟用 IMAP。
+- **本機 Outlook（Classic）**：需使用傳統版 **Outlook (classic)**（新版 New Outlook for Windows 不支援 COM 自動化）。不需輸入帳號密碼，直接讀取本機已登入之 Outlook 信箱；請確認本工具與 Outlook 使用相同權限層級執行（勿一邊以系統管理員身分執行）。支援將處理後的信件備份為原生 `.msg` 檔。
 
 ### 4. Microsoft Access 環境需求（選用）
 - 若需同步寫入 `.accdb` 檔案，電腦須安裝與執行環境相同位元數（通常為 **64-bit**）的 **Microsoft Access Database Engine（`Microsoft Access Driver (*.mdb, *.accdb)`）**，且 Python 套件須包含 `pyodbc` 與 `pywin32`。
@@ -254,11 +252,11 @@ python tgos_uploader.py your_addresses.csv
 
 ```mermaid
 flowchart TD
-    S(["啟動 TGOS_Result_Extractor"]) --> A["讀取 .env 設定並驗證 Gmail 憑證"]
-    A --> B["透過 IMAP 連線 Gmail\n依寄件者、主旨與回溯天數搜尋"]
+    S(["啟動 TGOS_Result_Extractor"]) --> A["讀取 .env 設定並驗證收信來源\n(Gmail / 本機 Classic Outlook)"]
+    A --> B["連線 Gmail IMAP 或本機 Outlook (COM)\n依寄件者、主旨與回溯天數搜尋"]
     B --> C{"檢查 state.json\n此信件是否已處理?"}
     C -->|"是且未啟用 --force"| D["略過此信件"]
-    C -->|"否或啟用 --force"| E["儲存原始 .eml 與 .metadata.json\n於 data/emails/"]
+    C -->|"否或啟用 --force"| E["儲存原始信件 (.eml / .msg) 與 .metadata.json\n於 data/emails/"]
     E --> F["擷取 TGOS 下載連結與到期日"]
     F --> G{"HTTP 下載結果"}
     G -->|"404 或 410"| H["標記狀態為 expired\n寫入批次紀錄與 state.json"]
@@ -272,14 +270,11 @@ flowchart TD
 
 ### 1. 圖形介面四大分頁詳解
 
-開啟 `TGOS_Result_Extractor.exe` 或執行 `python backend/app.py` 後，介面頂部會顯示目前的 Gmail 帳號狀態與 SQLite / Access 啟用狀態，下方分為四個操作分頁與即時執行日誌面板：
+開啟 `TGOS_Result_Extractor.exe` 或執行 `python backend/app.py` 後，介面頂部會顯示目前的收信來源狀態（`Gmail 帳號` 或 `本機 Outlook 信箱／資料夾`）與 SQLite / Access 啟用狀態，下方分為四個操作分頁與即時執行日誌面板：
 
-#### 分頁一：環境設定 (`.env`)
-- 提供視覺化表單編輯全部 19 項環境參數，分為「**Gmail 與搜尋條件**」與「**輸出與系統**」兩欄。
-- 可勾選「**顯示密碼**」檢視應用程式密碼，並支援「**儲存至 `.env`**」、「**從 `.env` 重新載入**」與「**以記事本開啟 `.env`**」。
-
-#### 分頁二：Gmail 同步與輪詢
+#### 分頁一：信件同步與輪詢
 - **本次執行選項**（僅套用於當次操作，不會覆寫 `.env`）：
+  - 可直接切換收信來源：`Gmail (IMAP)` / `本機 Outlook (Classic)`。
   - `強制重跑已處理項目 (--force)`、`僅搜尋未讀信件`、`處理後標記已讀`、`寫入 SQLite`、`寫入 Access (.accdb)`、調整`回溯天數`與`輪詢間隔(秒)`。
 - **操作按鈕**：
   - **預覽搜尋 (`--dry-run`)**：僅搜尋信件與列出內文連結，不下載、不寫入檔案或資料庫。
@@ -288,20 +283,25 @@ flowchart TD
   - **重新讀取 `.env`** / **開啟 data 資料夾**：快速重載設定或開啟輸出目錄。
 - **最近一次同步結果**：即時顯示「找到信件」、「略過」、「連結數」、「成功」、「過期」、「失敗」六項統計數據。
 
-#### 分頁三：本機 CSV 解析與資料庫同步
+#### 分頁二：本機 CSV 解析與資料庫同步
 - **A. 本機成果檔解析 (`--parse-file`)**：
-  - 不需設定 Gmail 即可點選「**選擇 CSV 檔案...**」直接解析本機已下載的 TGOS 成果檔（若同層自行放置 `Address_Finish.csv` 亦會自動預選）。
-  - 點擊「**開始解析並匯出**」，會依據「Gmail 同步」分頁勾選的 SQLite / Access / 強制重跑設定寫入資料庫並匯出至 `data/parsed/`。
+  - 不需設定收信來源即可點選「**選擇 CSV 檔案...**」直接解析本機已下載的 TGOS 成果檔（若同層自行放置 `Address_Finish.csv` 亦會自動預選）。
+  - 點擊「**開始解析並匯出**」，會依據「信件同步與輪詢」分頁勾選的 SQLite / Access / 強制重跑設定寫入資料庫並匯出至 `data/parsed/`。
 - **B. SQLite 同步至 Access (`--sync-to-access`)**：
   - 將現有 `tgos_results.db` 內所有批次補同步匯入 `tgos_results.accdb`（採用 Upsert 邏輯，可重複執行不會產生重複資料）。
   - 提供「**開啟 Access (`.accdb`)**」與「**開啟資料庫資料夾**」快捷按鈕。
   - *注意：同步或寫入時，請勿以獨佔模式開啟 `.accdb` 檔案，以免發生鎖定錯誤。*
 
-#### 分頁四：資料庫檢視
+#### 分頁三：資料庫檢視
 - 可切換檢視 **SQLite** 或 **Access** 資料庫內容。
 - 上方「**批次 (`email_runs`)**」清單顯示各次處理的狀態、信件 UID、總筆數、成功/多筆/找不到筆數、到期日、處理時間與 `job_id`。
 - 點選任一批次後，下方「**地址明細 (`address_results`)**」會載入該批次所有地址，並支援依**狀態**（`全部` / `matched` / `multiple` / `not_found`）與**關鍵字**篩選。
 - **雙擊任一明細列**，可開啟詳細視窗檢視該筆地址的所有候選地址與 X/Y 座標清單。
+
+#### 分頁四：環境設定 (`.env`)
+- 提供視覺化表單編輯全部 22 項環境參數，分為「**收信來源與搜尋條件**」與「**輸出與系統**」兩欄。
+- 可於 `MAIL_SOURCE` 下拉切換 `gmail` / `outlook`，設定 `OUTLOOK_ACCOUNT` 與 `OUTLOOK_FOLDER`，並點擊「**偵測本機 Outlook 信箱**」自動帶入可用帳號。
+- 可勾選「**顯示密碼**」檢視 Gmail 應用程式密碼，並支援「**儲存至 `.env`**」、「**從 `.env` 重新載入**」與「**以記事本開啟 `.env`**」。
 
 ---
 
@@ -309,16 +309,19 @@ flowchart TD
 
 | 參數名稱 | 預設值 | 說明 |
 | --- | --- | --- |
+| `MAIL_SOURCE` | `gmail` | 收信來源：`gmail`（IMAP）或 `outlook`（本機 Classic Outlook） |
+| `OUTLOOK_ACCOUNT` | `（空）` | 本機 Outlook 指定信箱帳號或顯示名稱（留空使用預設信箱） |
+| `OUTLOOK_FOLDER` | `INBOX` | 本機 Outlook 搜尋資料夾（支援 `INBOX`、`收件匣/TGOS` 等路徑） |
 | `GMAIL_IMAP_HOST` | `imap.gmail.com` | Gmail IMAP 伺服器位址 |
 | `GMAIL_IMAP_PORT` | `993` | IMAP SSL 連接埠 |
 | `GMAIL_EMAIL` | `your_account@gmail.com` | 接收 TGOS 通知信的 Gmail 帳號 |
 | `GMAIL_APP_PASSWORD` | `xxxx xxxx xxxx xxxx` | Google 兩步驟驗證產生的 16 碼應用程式密碼 |
-| `GMAIL_MAILBOX` | `INBOX` | 搜尋的信箱資料夾名稱 |
-| `GMAIL_SEARCH_FROM` | `tgos99@gmail.com` | 過濾寄件者位址 |
-| `GMAIL_SUBJECT_KEYWORD` | `全國門牌地址定位服務-批次地址定位服務結果通知信` | 過濾信件主旨關鍵字 |
-| `GMAIL_LOOKBACK_DAYS` | `14` | 搜尋最近幾天的信件 |
-| `GMAIL_ONLY_UNSEEN` | `false` | 是否僅搜尋未讀信件 (`true`/`false`) |
-| `GMAIL_MARK_AS_READ` | `false` | 成功處理後是否自動標記為已讀 (`true`/`false`) |
+| `GMAIL_MAILBOX` | `INBOX` | 搜尋的 Gmail 信箱資料夾名稱（僅 Gmail 使用） |
+| `GMAIL_SEARCH_FROM` | `tgos99@gmail.com` | 過濾寄件者位址（Gmail / Outlook 共用） |
+| `GMAIL_SUBJECT_KEYWORD` | `全國門牌地址定位服務-批次地址定位服務結果通知信` | 過濾信件主旨關鍵字（Gmail / Outlook 共用） |
+| `GMAIL_LOOKBACK_DAYS` | `14` | 搜尋最近幾天的信件（Gmail / Outlook 共用） |
+| `GMAIL_ONLY_UNSEEN` | `false` | 是否僅搜尋未讀信件 (`true`/`false`，Gmail / Outlook 共用） |
+| `GMAIL_MARK_AS_READ` | `false` | 成功處理後是否自動標記為已讀 (`true`/`false`，Gmail / Outlook 共用） |
 | `DATA_DIR` | `data` | 輸出資料根目錄（相對路徑以 `backend/` 為基準） |
 | `SQLITE_ENABLED` | `true` | 是否寫入 SQLite 資料庫 |
 | `SQLITE_DB_PATH` | `data/tgos_results.db` | SQLite 資料庫檔案路徑 |
@@ -342,8 +345,12 @@ python main.py --gui
 # 預覽會處理的信件與連結（不下載、不寫入）
 python main.py --dry-run
 
-# 執行一次完整同步流程
+# 執行一次完整同步流程（依 .env 設定之來源）
 python main.py --once
+
+# 臨時指定使用本機 Classic Outlook 預覽或執行同步
+python main.py --dry-run --source outlook
+python main.py --once --source outlook
 
 # 強制重新處理已處理過的信件與任務
 python main.py --once --force
@@ -351,7 +358,7 @@ python main.py --once --force
 # 定時輪詢（可透過 --interval 指定秒數，預設讀取 .env）
 python main.py --watch --interval 300
 
-# 離線解析本機已下載的 TGOS 成果檔（不需 Gmail 設定，請替換為本機 TGOS 成果 CSV 路徑）
+# 離線解析本機已下載的 TGOS 成果檔（不需收信設定，請替換為本機 TGOS 成果 CSV 路徑）
 python main.py --parse-file path\to\your_tgos_result.csv
 
 # 將 SQLite 內所有批次同步匯入 Access
@@ -371,7 +378,7 @@ python main.py --once --env-file custom.env
 | --- | --- | --- |
 | 前端 | `screenshots/tgos_pre_submit_*.png` | 送出表單前的填表確認截圖 |
 | 前端 | `screenshots/tgos_result_*.png` | 點擊送出並處理彈窗後的結果截圖 |
-| 後端 | `data/emails/` | 下載的原始 `.eml` 信件檔與 `.metadata.json` |
+| 後端 | `data/emails/` | 備份的原始信件檔（Gmail 為 `.eml`，本機 Outlook 為 `.msg`）與 `.metadata.json` |
 | 後端 | `data/downloads/` | 從通知信連結下載的原始成果 CSV（命名格式：`{時間}_{job_id}_{檔名}`） |
 | 後端 | `data/parsed/*_parsed.csv` | 解析後的標準化 CSV（UTF-8 with BOM） |
 | 後端 | `data/parsed/*_parsed.json` | 含批次中繼資料、統計摘要與完整候選清單的 JSON |
@@ -443,12 +450,16 @@ erDiagram
   - 請確認瀏覽器分頁已跳轉回 `https://www.tgos.tw/TGOS/Addr/Compare` 且右上角已顯示會員狀態（未顯示「登入」按鈕與登入彈窗）。
 - **Q3：後端執行時出現 Gmail 登入驗證失敗？**
   - 請勿使用一般 Google 帳號密碼；須先開啟「兩步驟驗證」並建立 16 碼「應用程式密碼」填入 `GMAIL_APP_PASSWORD`，同時確認 Gmail 已啟用 IMAP。
-- **Q4：為什麼同步結果顯示連結「過期（`expired`）」？**
+- **Q4：本機 Outlook 連線失敗、出現權限錯誤或找不到信件？**
+  - 請確認安裝並開啟的是傳統版 **Outlook (classic)**，新版 New Outlook for Windows 不支援本機 COM 自動化。
+  - 若出現權限層級不一致錯誤，請確認本工具與 Outlook 皆以相同一般使用者權限執行（勿一邊以「系統管理員身分」執行）。
+  - 若信件不在預設帳號或不在收件匣，可於圖形介面「環境設定」點擊「**偵測本機 Outlook 信箱**」填入 `OUTLOOK_ACCOUNT`，並設定 `OUTLOOK_FOLDER`（例如 `收件匣/TGOS`）。
+- **Q5：為什麼同步結果顯示連結「過期（`expired`）」？**
   - TGOS 批次比對成果下載連結通常僅保留一週（7 天），超過效期後伺服器會回傳 HTTP `404` 或 `410`，工具會自動將該任務標記為 `expired`。
-- **Q5：寫入 Microsoft Access (`.accdb`) 失敗或提示被鎖定？**
+- **Q6：寫入 Microsoft Access (`.accdb`) 失敗或提示被鎖定？**
   - 請關閉目前正在開啟 `tgos_results.accdb` 的 Microsoft Access 視窗（不可獨佔開啟）。
   - 若提示找不到 `Microsoft Access Driver (*.mdb, *.accdb)`，請安裝與 Python 相同位元數（64-bit）的 Microsoft Access Database Engine，或於 `.env` 設定 `ACCESS_ENABLED=false` 改用 SQLite。
-- **Q6：如何重新處理已經處理過的信件或任務？**
+- **Q7：如何重新處理已經處理過的信件或任務？**
   - 於圖形介面勾選「**強制重跑已處理項目 (`--force`)**」，或在命令列加上 `--force` 參數（例如 `python main.py --once --force`）。
 
 ---

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from email import policy
 from email.message import Message
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Optional
 
 from .config import Settings
@@ -184,6 +185,12 @@ class GmailImapClient:
         msg = email.message_from_bytes(raw, policy=policy.default)
         text_body, html_body = extract_bodies(msg)
         return FetchedEmail(envelope=envelope, raw_bytes=raw, text_body=text_body, html_body=html_body)
+
+    def save_raw(self, fetched: FetchedEmail, dest_dir: Path, base_name: str) -> Path:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        eml_path = dest_dir / f"{base_name}.eml"
+        eml_path.write_bytes(fetched.raw_bytes)
+        return eml_path
 
     def mark_as_read(self, uid: str) -> None:
         assert self.conn is not None

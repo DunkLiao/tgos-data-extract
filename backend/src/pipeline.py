@@ -6,14 +6,15 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .access_store import AccessStore
-from .config import Settings, validate_gmail_credentials
+from .config import Settings, validate_mail_settings
 from .exporter import ExportPaths, export_parse_result
 from .file_downloader import download_csv, safe_filename
 from .gmail_client import EmailEnvelope, FetchedEmail, GmailImapClient
 from .link_extractor import extract_tgos_links
+from .outlook_client import OutlookMapiClient
 from .sqlite_store import SqliteStore
 from .state_store import StateStore
 from .tgos_parser import ParseResult, parse_tgos_csv
@@ -140,23 +141,28 @@ def run_local_parse(settings: Settings, csv_path: Path, force: bool = False) -> 
     return LocalParseOutcome(parse_result, paths, batch_key, sqlite_id, access_id, errors)
 
 
-def _save_eml(settings: Settings, fetched: FetchedEmail, links: list) -> Path:
+def _save_eml(settings: Settings, fetched: FetchedEmail, links: list, client: Any = None) -> Path:
     env = fetched.envelope
     settings.emails_dir.mkdir(parents=True, exist_ok=True)
     stamp = (env.date_iso or datetime.now().isoformat())[:19].replace("-", "").replace(":", "").replace("T", "_")
     digest = hashlib.sha1(env.message_id.encode("utf-8", "replace")).hexdigest()[:10]
     base = f"{stamp}_{digest}"
-    eml_path = settings.emails_dir / f"{base}.eml"
-    eml_path.write_bytes(fetched.raw_bytes)
+    if client is not None and hasattr(client, "save_raw"):
+        saved_path = client.save_raw(fetched, settings.emails_dir, base)
+    else:
+        saved_path = settings.emails_dir / f"{base}.eml"
+        saved_path.write_bytes(fetched.raw_bytes)
     meta = {
+        "source": settings.mail_source,
         "message_id": env.message_id, "uid": env.uid, "sender": env.sender, "subject": env.subject,
         "date": env.date_raw, "date_iso": env.date_iso,
+        "saved_file": str(saved_path),
         "links": [{"url": l.url, "job_id": l.job_id, "filename": l.filename, "expires_at": l.expires_at}
                   for l in links],
     }
     (settings.emails_dir / f"{base}.metadata.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    return eml_path
+    return saved_path
 
 
 def _db_save(writers: "DbWriters", meta: dict[str, Any], parse_result: Optional[ParseResult],
@@ -174,7 +180,8 @@ def _process_link(settings: Settings, state: StateStore, store: "DbWriters", fet
         report.log(f"  略過（job 已處理）：{link.job_id}")
         return "skipped"
 
-    batch_key = f"gmail:{env.message_id}:{link.job_id}"
+    source = settings.mail_source or "gmail"
+    batch_key = f"{source}:{env.message_id}:{link.job_id}"
     meta: dict[str, Any] = {
         "batch_key": batch_key, "gmail_uid": env.uid, "message_id": env.message_id,
         "sender": env.sender, "subject": env.subject, "email_date": env.date_iso,
@@ -224,18 +231,32 @@ def _process_link(settings: Settings, state: StateStore, store: "DbWriters", fet
     return "completed"
 
 
-def run_gmail_sync(settings: Settings, dry_run: bool = False, force: bool = False) -> SyncReport:
+def _create_mail_client(settings: Settings) -> Any:
+    if settings.mail_source == "outlook":
+        return OutlookMapiClient(settings)
+    return GmailImapClient(settings)
+
+
+def run_mail_sync(
+    settings: Settings,
+    dry_run: bool = False,
+    force: bool = False,
+    client_factory: Optional[Callable[[Settings], Any]] = None,
+) -> SyncReport:
     report = SyncReport()
-    err = validate_gmail_credentials(settings)
-    if err:
-        report.error = err
-        return report
+    if client_factory is None:
+        err = validate_mail_settings(settings)
+        if err:
+            report.error = err
+            return report
 
     state = StateStore(settings.state_path)
     store = None if dry_run else DbWriters(settings)
+    source_label = "本機 Outlook" if settings.mail_source == "outlook" else "Gmail (IMAP)"
+    report.log(f"收信來源：{source_label}")
 
     try:
-        with GmailImapClient(settings) as client:
+        with (client_factory or _create_mail_client)(settings) as client:
             envelopes: list[EmailEnvelope] = client.search_envelopes()
             report.emails_found = len(envelopes)
             report.log(f"找到 {len(envelopes)} 封符合條件的 TGOS 通知信")
@@ -257,7 +278,7 @@ def run_gmail_sync(settings: Settings, dry_run: bool = False, force: bool = Fals
                         report.log(f"  連結：{l.url}（到期日：{l.expires_at or '未知'}）")
                     continue
 
-                eml_path = _save_eml(settings, fetched, links)
+                eml_path = _save_eml(settings, fetched, links, client)
                 outcomes = [_process_link(settings, state, store, fetched, l, eml_path, report, force)
                             for l in links]
                 report.completed += outcomes.count("completed")
@@ -270,6 +291,10 @@ def run_gmail_sync(settings: Settings, dry_run: bool = False, force: bool = Fals
                     if settings.mark_as_read:
                         client.mark_as_read(env.uid)
     except Exception as e:  # noqa: BLE001
-        logger.exception("Gmail 同步失敗")
+        logger.exception("信件同步失敗")
         report.error = f"{type(e).__name__}: {e}"
     return report
+
+
+def run_gmail_sync(settings: Settings, dry_run: bool = False, force: bool = False) -> SyncReport:
+    return run_mail_sync(settings, dry_run=dry_run, force=force)

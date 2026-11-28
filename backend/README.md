@@ -1,6 +1,6 @@
 # TGOS 回覆信件自動擷取與解析（backend）
 
-自動從 Gmail（IMAP）搜尋 TGOS 批次地址定位結果通知信 → 從信件內文擷取下載連結 → 下載成果 CSV 並另存新檔 → 解析 → 輸出 CSV / JSON / 統計摘要 → 寫入 SQLite。
+自動從 **Gmail（IMAP）** 或 **本機傳統版桌面 Outlook（Classic Outlook / COM）** 搜尋 TGOS 批次地址定位結果通知信 → 從信件內文擷取下載連結 → 下載成果 CSV 並另存新檔 → 解析 → 輸出 CSV / JSON / 統計摘要 → 寫入 SQLite / Access。
 
 ## 安裝
 
@@ -10,16 +10,22 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-## 取得 Gmail 應用程式密碼
+## 收信來源設定（Gmail / 本機 Classic Outlook 二選一）
 
-1. Google 帳號 → 安全性 → 開啟「兩步驟驗證」
-2. 搜尋「應用程式密碼」，建立一組 16 碼密碼
-3. 填入 `.env` 的 `GMAIL_EMAIL` 與 `GMAIL_APP_PASSWORD`（空白會自動忽略）
-4. Gmail 設定 → 轉寄和 POP/IMAP → 確認已啟用 IMAP
+- **方式 1：Gmail（IMAP，預設 `MAIL_SOURCE=gmail`）**
+  1. Google 帳號 → 安全性 → 開啟「兩步驟驗證」
+  2. 搜尋「應用程式密碼」，建立一組 16 碼密碼
+  3. 填入 `.env` 的 `GMAIL_EMAIL` 與 `GMAIL_APP_PASSWORD`（空白會自動忽略）
+  4. Gmail 設定 → 轉寄和 POP/IMAP → 確認已啟用 IMAP
+- **方式 2：本機傳統版 Outlook（`MAIL_SOURCE=outlook`）**
+  1. 需使用 **Outlook (classic)**（新版 New Outlook for Windows 不支援本機 COM 自動化）
+  2. 免填密碼，直接沿用本機 Outlook 已登入之信箱；可選填 `OUTLOOK_ACCOUNT`（留空為預設信箱）與 `OUTLOOK_FOLDER`（預設 `INBOX`，亦支援 `收件匣/TGOS` 等子資料夾路徑）
+  3. 搜尋條件 `GMAIL_SEARCH_FROM`、`GMAIL_SUBJECT_KEYWORD`、`GMAIL_LOOKBACK_DAYS`、`GMAIL_ONLY_UNSEEN`、`GMAIL_MARK_AS_READ` 與 Gmail 共用
+  4. 本工具與 Outlook 的執行權限須一致（皆為一般使用者權限）
 
 ## 圖形介面（TTK）
 
-可操作全部功能：Gmail 預覽 / 單次同步 / 定時輪詢、本機 CSV 解析、SQLite → Access 同步、資料庫檢視（含候選座標明細）、`.env` 設定編輯。
+可操作全部功能：收信來源切換（Gmail / 本機 Classic Outlook）、預覽 / 單次同步 / 定時輪詢、偵測本機 Outlook 信箱、本機 CSV 解析、SQLite → Access 同步、資料庫檢視（含候選座標明細）、`.env` 設定編輯。
 
 ```powershell
 start_ui.bat            # 雙擊亦可
@@ -40,7 +46,7 @@ build_exe.bat
 ## 使用方式
 
 ```powershell
-# 只解析本機已下載的成果檔（不需 Gmail 設定；本專案未隨附 CSV，請替換為實際檔案路徑）
+# 只解析本機已下載的成果檔（不需收信設定；本專案未隨附 CSV，請替換為實際檔案路徑）
 python main.py --parse-file path\to\your_tgos_result.csv
 
 # 預覽會處理哪些信件與連結（不下載、不寫入）
@@ -52,6 +58,10 @@ python main.py --once
 # 定時輪詢（預設每 300 秒）
 python main.py --watch --interval 300
 
+# 臨時切換本機 Outlook 預覽或執行同步
+python main.py --dry-run --source outlook
+python main.py --once --source outlook
+
 # 強制重新處理已處理過的信件
 python main.py --once --force
 ```
@@ -60,7 +70,7 @@ python main.py --once --force
 
 | 路徑 | 內容 |
 | --- | --- |
-| `data/emails/` | 原始 `.eml` 與 `metadata.json` |
+| `data/emails/` | 原始信件（Gmail 為 `.eml`，Outlook 為 `.msg`）與 `metadata.json` |
 | `data/downloads/` | 從超連結下載的原始 CSV（`{時間}_{job_id}_{檔名}`） |
 | `data/parsed/` | `*_parsed.csv`、`*_parsed.json`、`*_summary.json` |
 | `data/tgos_results.db` | SQLite（`email_runs`、`address_results`、`address_candidates`） |

@@ -13,12 +13,21 @@ import requests
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
-from src.config import Settings, load_settings, validate_gmail_credentials  # noqa: E402
+from src.config import Settings, load_settings, validate_gmail_credentials, validate_mail_settings  # noqa: E402
 from src.exporter import export_parse_result  # noqa: E402
-from src.file_downloader import build_save_path, download_csv, is_allowed_url  # noqa: E402
+from src.file_downloader import DownloadResult, build_save_path, download_csv, is_allowed_url  # noqa: E402
 from src.gmail_client import GmailImapClient, imap_date, parse_envelope  # noqa: E402
 from src.link_extractor import extract_from_eml_bytes, extract_tgos_links  # noqa: E402
-from src.pipeline import run_gmail_sync, run_local_parse, run_sync_sqlite_to_access  # noqa: E402
+from src.outlook_client import (  # noqa: E402
+    OL_FOLDER_INBOX,
+    OL_MAIL_ITEM,
+    OL_MSG,
+    PR_INTERNET_MESSAGE_ID,
+    PR_SENDER_SMTP_ADDRESS,
+    OutlookMapiClient,
+    list_outlook_accounts,
+)
+from src.pipeline import run_gmail_sync, run_local_parse, run_mail_sync, run_sync_sqlite_to_access  # noqa: E402
 from src.access_store import AccessStore  # noqa: E402
 from src.sqlite_store import SqliteStore  # noqa: E402
 from src.state_store import StateStore  # noqa: E402
@@ -372,6 +381,12 @@ def test_gui_smoke(tmp_path):
         app.status_filter_var.set("全部")
     app.env_vars["GMAIL_LOOKBACK_DAYS"].set("21")
     app._save_env.__func__  # 方法存在
+    assert "OUTLOOK_ACCOUNT" in app.env_vars and "OUTLOOK_FOLDER" in app.env_vars
+    app.source_var.set("outlook")
+    app._refresh_header()
+    assert app.header_gmail_var.get().startswith("Outlook：")
+    app.source_var.set("gmail")
+    app._refresh_header()
     app._on_close()
 
 
@@ -380,3 +395,319 @@ def test_icon_assets_exist():
     assert (BACKEND_DIR / "assets" / "app_icon.png").is_file()
     assert (BACKEND_DIR / "assets" / "app_icon.ico").is_file()
     assert ICON_PATH.is_file()
+
+
+
+# ---------- Outlook MAPI (mock) ----------
+class _FakeItems:
+    def __init__(self, items: list):
+        self._items = list(items)
+        self.restrict_calls: list[str] = []
+        self.sort_calls: list[tuple[str, bool]] = []
+
+    def Restrict(self, query: str):
+        self.restrict_calls.append(query)
+        if query == "[UnRead] = True":
+            return _FakeItems([x for x in self._items if getattr(x, "UnRead", False)])
+        return self
+
+    def Sort(self, prop: str, desc: bool = False):
+        self.sort_calls.append((prop, desc))
+        self._items.sort(key=lambda x: getattr(x, "ReceivedTime", datetime.min), reverse=desc)
+
+    def __iter__(self):
+        return iter(self._items)
+
+
+class _FakeFolder:
+    def __init__(self, name: str, items=None, subfolders=None, parent=None):
+        self.Name = name
+        self.Items = _FakeItems(items or [])
+        self.Folders = list(subfolders or [])
+        self.Parent = parent
+
+
+class _FakePropAccessor:
+    def __init__(self, props: dict[str, str]):
+        self._props = props
+
+    def GetProperty(self, tag: str):
+        if tag not in self._props:
+            raise RuntimeError("Property not found")
+        return self._props[tag]
+
+
+class _FakeMailItem:
+    def __init__(
+        self,
+        entry_id: str,
+        subject: str,
+        sender_addr: str,
+        received_time: datetime,
+        body: str = "",
+        html_body: str = "",
+        unread: bool = True,
+        item_class: int = OL_MAIL_ITEM,
+        sender_type: str = "SMTP",
+        sender_name: str = "",
+        props: dict[str, str] | None = None,
+        save_as_error: Exception | None = None,
+    ):
+        self.EntryID = entry_id
+        self.Subject = subject
+        self.SenderEmailAddress = sender_addr
+        self.SenderEmailType = sender_type
+        self.SenderName = sender_name
+        self.ReceivedTime = received_time
+        self.Body = body
+        self.HTMLBody = html_body
+        self.UnRead = unread
+        self.Class = item_class
+        self.PropertyAccessor = _FakePropAccessor(props or {})
+        self.saved_count = 0
+        self._save_as_error = save_as_error
+
+    def SaveAs(self, path: str, fmt: int):
+        assert fmt == OL_MSG
+        if self._save_as_error is not None:
+            raise self._save_as_error
+        Path(path).write_bytes(b"FAKE_MSG_DATA")
+
+    def Save(self):
+        self.saved_count += 1
+
+
+def _make_fake_outlook(inbox: _FakeFolder, root_folder: _FakeFolder, extra_account: str = "work@corp.tw"):
+    inbox.Parent = root_folder
+    store = MagicMock()
+    store.DisplayName = extra_account
+    store.GetDefaultFolder.return_value = inbox
+    store.GetRootFolder.return_value = root_folder
+
+    acc = MagicMock()
+    acc.SmtpAddress = extra_account
+    acc.DisplayName = "Work Account"
+    acc.DeliveryStore = store
+
+    ns = MagicMock()
+    ns.GetDefaultFolder.return_value = inbox
+    ns.DefaultStore = store
+    ns.Accounts = [acc]
+    ns.Stores = [store]
+    ns._by_id = {}
+
+    def register(folder: _FakeFolder):
+        for it in folder.Items:
+            if hasattr(it, "EntryID"):
+                ns._by_id[it.EntryID] = it
+        for sub in folder.Folders:
+            register(sub)
+
+    register(root_folder)
+    register(inbox)
+    ns.GetItemFromID.side_effect = lambda eid: ns._by_id[eid]
+
+    app = MagicMock()
+    app.GetNamespace.return_value = ns
+    return app, ns
+
+
+def test_outlook_folder_resolution_and_accounts():
+    tgos_sub = _FakeFolder("TGOS")
+    inbox = _FakeFolder("收件匣", subfolders=[tgos_sub])
+    archive = _FakeFolder("Archive")
+    root = _FakeFolder("Root", subfolders=[inbox, archive])
+    app, _ns = _make_fake_outlook(inbox, root)
+
+    assert list_outlook_accounts(app_factory=lambda: app) == ["work@corp.tw"]
+
+    for folder_cfg in ("", "INBOX", "收件匣"):
+        s = Settings(mail_source="outlook", outlook_folder=folder_cfg)
+        with OutlookMapiClient(s, app_factory=lambda: app) as c:
+            assert c.search_envelopes() == []
+
+    for sub_cfg in ("收件匣/TGOS", "TGOS", "Archive"):
+        s = Settings(mail_source="outlook", outlook_account="work@corp.tw", outlook_folder=sub_cfg)
+        with OutlookMapiClient(s, app_factory=lambda: app) as c:
+            assert c.search_envelopes() == []
+
+    with OutlookMapiClient(Settings(mail_source="outlook", outlook_folder="NoSuchFolder"), app_factory=lambda: app) as c:
+        with pytest.raises(RuntimeError, match="找不到 Outlook 資料夾"):
+            c.search_envelopes()
+
+    with OutlookMapiClient(Settings(mail_source="outlook", outlook_account="missing@x.y"), app_factory=lambda: app) as c:
+        with pytest.raises(RuntimeError, match="找不到 Outlook 信箱"):
+            c.search_envelopes()
+
+
+def test_outlook_search_filters_exchange_and_cutoff():
+    now = datetime(2026, 11, 28, 12, 0, 0)
+    long_eid = "E" * 160
+    newer = _FakeMailItem(
+        entry_id=long_eid,
+        subject="全國門牌地址定位服務-批次地址定位服務結果通知信 (2)",
+        sender_addr="/O=ORG/OU=EXCHANGE/CN=TGOS",
+        sender_type="EX",
+        sender_name="TGOS",
+        received_time=datetime(2026, 11, 27, 10, 0, 0),
+        body=BODY,
+        unread=True,
+        props={
+            PR_SENDER_SMTP_ADDRESS: "tgos99@gmail.com",
+            PR_INTERNET_MESSAGE_ID: "<msg-new@tgos.tw>",
+        },
+    )
+    older = _FakeMailItem(
+        entry_id="eid-older",
+        subject="全國門牌地址定位服務-批次地址定位服務結果通知信 (1)",
+        sender_addr="tgos99@gmail.com",
+        received_time=datetime(2026, 11, 20, 9, 0, 0),
+        body=BODY,
+        unread=True,
+    )
+    meeting = _FakeMailItem(
+        entry_id="eid-meeting",
+        subject="全國門牌地址定位服務-批次地址定位服務結果通知信",
+        sender_addr="tgos99@gmail.com",
+        received_time=datetime(2026, 11, 27, 11, 0, 0),
+        item_class=26,
+        unread=True,
+    )
+    read_item = _FakeMailItem(
+        entry_id="eid-read",
+        subject="全國門牌地址定位服務-批次地址定位服務結果通知信",
+        sender_addr="tgos99@gmail.com",
+        received_time=datetime(2026, 11, 27, 9, 0, 0),
+        unread=False,
+    )
+    too_old = _FakeMailItem(
+        entry_id="eid-too-old",
+        subject="全國門牌地址定位服務-批次地址定位服務結果通知信",
+        sender_addr="tgos99@gmail.com",
+        received_time=datetime(2026, 11, 1, 9, 0, 0),
+        unread=True,
+    )
+    inbox = _FakeFolder("Inbox", items=[older, too_old, meeting, read_item, newer])
+    root = _FakeFolder("Root", subfolders=[inbox])
+    app, _ns = _make_fake_outlook(inbox, root)
+
+    s = Settings(mail_source="outlook", lookback_days=14, only_unseen=True)
+    with OutlookMapiClient(s, app_factory=lambda: app) as client:
+        envs = client.search_envelopes(now=now)
+        assert [e.message_id for e in envs] == ["outlook:eid-older", "<msg-new@tgos.tw>"]
+        assert len(envs[1].uid) <= 64 and envs[1].uid.startswith("ol:")
+        assert envs[1].sender == "TGOS <tgos99@gmail.com>"
+
+
+def test_outlook_fetch_save_raw_and_mark_as_read(tmp_path):
+    m1 = _FakeMailItem(
+        entry_id="eid-1",
+        subject="TGOS",
+        sender_addr="tgos99@gmail.com",
+        received_time=datetime(2026, 11, 27, 10, 0, 0),
+        body=BODY,
+        html_body=f'<a href="{URL}">link</a>',
+        unread=True,
+        props={PR_INTERNET_MESSAGE_ID: "<m1@tgos>"},
+    )
+    m2 = _FakeMailItem(
+        entry_id="eid-2",
+        subject="TGOS",
+        sender_addr="tgos99@gmail.com",
+        received_time=datetime(2026, 11, 27, 11, 0, 0),
+        body=BODY,
+        unread=True,
+        save_as_error=RuntimeError("SaveAs blocked"),
+    )
+    inbox = _FakeFolder("Inbox", items=[m1, m2])
+    root = _FakeFolder("Root", subfolders=[inbox])
+    app, _ns = _make_fake_outlook(inbox, root)
+
+    s = Settings(mail_source="outlook", subject_keyword="", lookback_days=30)
+    with OutlookMapiClient(s, app_factory=lambda: app) as client:
+        envs = client.search_envelopes(now=datetime(2026, 11, 28))
+        assert len(envs) == 2
+
+        f1 = client.fetch_email(envs[0])
+        assert URL in f1.text_body and "<a href=" in f1.html_body
+        p1 = client.save_raw(f1, tmp_path / "emails", "mail1")
+        assert p1.suffix == ".msg" and p1.read_bytes() == b"FAKE_MSG_DATA"
+
+        f2 = client.fetch_email(envs[1])
+        p2 = client.save_raw(f2, tmp_path / "emails", "mail2")
+        assert p2.suffix == ".eml"
+        decoded_text, _html, extracted = extract_from_eml_bytes(p2.read_bytes())
+        assert URL in decoded_text and len(extracted) == 1
+
+        client.mark_as_read(envs[0].uid)
+        assert m1.UnRead is False and m1.saved_count == 1
+
+
+def test_outlook_config_validation(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("MAIL_SOURCE=outlook\nOUTLOOK_ACCOUNT=me@corp.tw\nOUTLOOK_FOLDER=收件匣/TGOS\n", encoding="utf-8")
+    s = load_settings(env)
+    assert s.mail_source == "outlook"
+    assert s.outlook_account == "me@corp.tw"
+    assert s.outlook_folder == "收件匣/TGOS"
+    assert validate_mail_settings(s) is None
+
+    env_bad = tmp_path / "bad.env"
+    env_bad.write_text("MAIL_SOURCE=unknown\n", encoding="utf-8")
+    assert load_settings(env_bad).mail_source == "gmail"
+
+
+def test_run_mail_sync_outlook_end_to_end(tmp_path, monkeypatch):
+    long_eid = "X" * 160
+    mail = _FakeMailItem(
+        entry_id=long_eid,
+        subject="全國門牌地址定位服務-批次地址定位服務結果通知信",
+        sender_addr="tgos99@gmail.com",
+        received_time=datetime.now(),
+        body=BODY,
+        unread=True,
+        props={PR_INTERNET_MESSAGE_ID: "<outlook-e2e@tgos>"},
+    )
+    inbox = _FakeFolder("Inbox", items=[mail])
+    root = _FakeFolder("Root", subfolders=[inbox])
+    app, _ns = _make_fake_outlook(inbox, root)
+
+    settings = Settings(
+        mail_source="outlook",
+        mark_as_read=True,
+        data_dir=tmp_path / "data",
+        sqlite_path=tmp_path / "data" / "t.db",
+        access_path=tmp_path / "data" / "t.accdb",
+    )
+
+    def fake_download(url, dest_dir, job_id, filename, **_kw):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        out_csv = dest_dir / f"{job_id}_{filename}"
+        out_csv.write_bytes(VALID_CSV)
+        return DownloadResult(success=True, status="downloaded", saved_path=out_csv, sha256="abc123")
+
+    monkeypatch.setattr("src.pipeline.download_csv", fake_download)
+
+    rep = run_mail_sync(
+        settings,
+        client_factory=lambda s: OutlookMapiClient(s, app_factory=lambda: app),
+    )
+    assert rep.error is None
+    assert (rep.emails_found, rep.links_found, rep.completed, rep.failed) == (1, 1, 1, 0)
+    assert mail.UnRead is False and mail.saved_count == 1
+    assert list(settings.emails_dir.glob("*.msg"))
+    assert list(settings.emails_dir.glob("*.metadata.json"))
+
+    expected_key = "outlook:<outlook-e2e@tgos>:94825_03136284-1344-4141-ba56-57c2c372cff9"
+    sq_run = SqliteStore(settings.sqlite_path).get_batch_by_key(expected_key)
+    ac_run = AccessStore(settings.access_path).get_batch_by_key(expected_key)
+    assert sq_run is not None and ac_run is not None
+    assert sq_run["gmail_uid"].startswith("ol:") and len(sq_run["gmail_uid"]) <= 64
+    assert ac_run["gmail_uid"] == sq_run["gmail_uid"]
+
+    # 第二次執行應自動略過已處理信件
+    rep2 = run_mail_sync(
+        settings,
+        client_factory=lambda s: OutlookMapiClient(s, app_factory=lambda: app),
+    )
+    assert rep2.emails_found == 1 and rep2.emails_skipped == 1 and rep2.completed == 0

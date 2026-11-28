@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import sys
 import time
 from pathlib import Path
 
 from src.config import DEFAULT_ENV_PATH, Settings, load_settings
-from src.pipeline import SyncReport, run_gmail_sync, run_local_parse, run_sync_sqlite_to_access
+from src.pipeline import SyncReport, run_local_parse, run_mail_sync, run_sync_sqlite_to_access
 
 
 def setup_logging(settings: Settings) -> None:
@@ -40,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--gui", action="store_true", help="開啟 TTK 圖形介面（可操作全部功能）")
     mode.add_argument("--sync-to-access", action="store_true",
                       help="把 SQLite 內所有批次同步匯入 Access（可重複執行）")
+    p.add_argument("--source", choices=["gmail", "outlook"],
+                   help="覆寫 .env 中的收信來源（gmail / outlook）")
     p.add_argument("--interval", type=int, help="--watch 輪詢間隔秒數（預設取自 .env）")
     p.add_argument("--force", action="store_true", help="強制重新處理已處理過的信件/任務")
     p.add_argument("--env-file", default=str(DEFAULT_ENV_PATH), help="指定 .env 路徑")
@@ -70,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     settings = load_settings(Path(args.env_file))
+    if args.source:
+        settings = dataclasses.replace(settings, mail_source=args.source)
     setup_logging(settings)
 
     if args.sync_to_access:
@@ -105,13 +110,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"進入輪詢模式，每 {interval} 秒執行一次（Ctrl+C 結束）")
         try:
             while True:
-                print_report(run_gmail_sync(settings, force=args.force))
+                print_report(run_mail_sync(settings, force=args.force))
                 time.sleep(interval)
         except KeyboardInterrupt:
             print("\n已停止輪詢。")
             return 0
 
-    report = run_gmail_sync(settings, dry_run=args.dry_run, force=args.force)
+    report = run_mail_sync(settings, dry_run=args.dry_run, force=args.force)
     return print_report(report)
 
 

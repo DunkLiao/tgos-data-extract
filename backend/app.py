@@ -23,9 +23,10 @@ from src.config import (
     Settings,
     load_settings,
     save_env_values,
-    validate_gmail_credentials,
+    validate_mail_settings,
 )
-from src.pipeline import SyncReport, run_gmail_sync, run_local_parse, run_sync_sqlite_to_access
+from src.outlook_client import list_outlook_accounts
+from src.pipeline import SyncReport, run_local_parse, run_mail_sync, run_sync_sqlite_to_access
 from src.sqlite_store import SqliteStore
 
 logger = logging.getLogger("tgos.gui")
@@ -33,8 +34,11 @@ logger = logging.getLogger("tgos.gui")
 FONT = "Microsoft JhengHei UI"
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
 
-# (key, label, kind)  kind: text / int / bool / password
+# (key, label, kind)  kind: text / int / bool / password / choice
 ENV_LEFT = [
+    ("MAIL_SOURCE", "收信來源", "choice"),
+    ("OUTLOOK_ACCOUNT", "Outlook 信箱帳號(選填)", "text"),
+    ("OUTLOOK_FOLDER", "Outlook 資料夾", "text"),
     ("GMAIL_IMAP_HOST", "IMAP 主機", "text"),
     ("GMAIL_IMAP_PORT", "IMAP 連接埠", "int"),
     ("GMAIL_EMAIL", "Gmail 帳號", "text"),
@@ -110,8 +114,8 @@ class TgosBackendApp:
         self.batch_rows: dict[str, dict[str, Any]] = {}
 
         root.title("TGOS 回覆信件自動擷取與解析工具")
-        root.geometry("1020x740")
-        root.minsize(860, 620)
+        root.geometry("1040x780")
+        root.minsize(880, 660)
         _apply_icon(root)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -123,6 +127,7 @@ class TgosBackendApp:
     # ------------------------------------------------------------------ vars
     def _init_vars(self) -> None:
         s = self.settings
+        self.source_var = tk.StringVar(value=s.mail_source)
         self.force_var = tk.BooleanVar(value=False)
         self.unseen_var = tk.BooleanVar(value=s.only_unseen)
         self.mark_var = tk.BooleanVar(value=s.mark_as_read)
@@ -169,7 +174,7 @@ class TgosBackendApp:
         self.tab_local = ttk.Frame(self.notebook, padding=10)
         self.tab_db = ttk.Frame(self.notebook, padding=10)
         self.tab_env = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(self.tab_gmail, text=" Gmail 同步與輪詢 ")
+        self.notebook.add(self.tab_gmail, text=" 信件同步與輪詢 ")
         self.notebook.add(self.tab_local, text=" 本機 CSV 解析與資料庫同步 ")
         self.notebook.add(self.tab_db, text=" 資料庫檢視 ")
         self.notebook.add(self.tab_env, text=" 環境設定 (.env) ")
@@ -205,6 +210,13 @@ class TgosBackendApp:
         f = self.tab_gmail
         opt = ttk.LabelFrame(f, text=" 本次執行選項（不會寫入 .env，要永久保存請至「環境設定」） ", padding=10)
         opt.pack(fill=tk.X)
+        src_row = ttk.Frame(opt)
+        src_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(src_row, text="收信來源：").pack(side=tk.LEFT)
+        ttk.Radiobutton(src_row, text="Gmail (IMAP)", value="gmail", variable=self.source_var,
+                        command=self._refresh_header).pack(side=tk.LEFT, padx=(4, 14))
+        ttk.Radiobutton(src_row, text="本機 Outlook (Classic)", value="outlook", variable=self.source_var,
+                        command=self._refresh_header).pack(side=tk.LEFT)
         row1 = ttk.Frame(opt)
         row1.pack(fill=tk.X)
         for text, var in (("強制重跑已處理項目 (--force)", self.force_var),
@@ -241,7 +253,7 @@ class TgosBackendApp:
             ttk.Label(cell, textvariable=v, font=(FONT, 16, "bold")).pack()
 
         ttk.Label(f, justify=tk.LEFT, font=(FONT, 9), foreground="#555555",
-                  text="流程：IMAP 搜尋 TGOS 通知信 → 擷取內文下載連結 → 下載成果 CSV 另存新檔 → 解析 → "
+                  text="流程：從 Gmail (IMAP) 或本機 Classic Outlook 搜尋 TGOS 通知信 → 擷取內文下載連結 → 下載成果 CSV → 解析 → "
                        "輸出 CSV / JSON / 摘要 → 寫入 SQLite 與 Access。\n"
                        "已處理過的信件會自動略過，連結超過一週失效時標記為過期。").pack(anchor=tk.W, pady=(10, 0))
 
@@ -344,7 +356,7 @@ class TgosBackendApp:
         f = self.tab_env
         cols = ttk.Frame(f)
         cols.pack(fill=tk.BOTH, expand=True)
-        for ci, (title, fields) in enumerate((("Gmail 與搜尋條件", ENV_LEFT), ("輸出與系統", ENV_RIGHT))):
+        for ci, (title, fields) in enumerate((("收信來源與搜尋條件", ENV_LEFT), ("輸出與系統", ENV_RIGHT))):
             box = ttk.LabelFrame(cols, text=f" {title} ", padding=10)
             box.grid(row=0, column=ci, sticky="nsew", padx=(0 if ci == 0 else 8, 0))
             cols.columnconfigure(ci, weight=1)
@@ -353,6 +365,10 @@ class TgosBackendApp:
                 if kind == "bool":
                     var: tk.Variable = tk.BooleanVar()
                     ttk.Checkbutton(box, variable=var).grid(row=r, column=1, sticky=tk.W, padx=8)
+                elif kind == "choice":
+                    var = tk.StringVar()
+                    ttk.Combobox(box, textvariable=var, values=("gmail", "outlook"),
+                                 state="readonly", width=31).grid(row=r, column=1, sticky="ew", padx=8)
                 else:
                     var = tk.StringVar()
                     ent = ttk.Entry(box, textvariable=var, width=34, show="*" if kind == "password" else "")
@@ -371,6 +387,8 @@ class TgosBackendApp:
         ttk.Button(btns, text="儲存至 .env", command=self._save_env).pack(side=tk.LEFT, ipady=4, ipadx=6)
         ttk.Button(btns, text="從 .env 重新載入", command=self._reload_settings).pack(side=tk.LEFT, padx=8, ipady=4)
         ttk.Button(btns, text="以記事本開啟 .env", command=self._open_env_in_editor).pack(side=tk.LEFT, ipady=4)
+        self._add_run_button(btns, "偵測本機 Outlook 信箱", self._detect_outlook_accounts,
+                             side=tk.LEFT, padx=8, ipady=4)
         self._load_env_form()
 
     # ------------------------------------------------------------- env / cfg
@@ -422,6 +440,7 @@ class TgosBackendApp:
     def _reload_settings(self, reload_form: bool = True) -> None:
         self.settings = load_settings(self.env_path)
         s = self.settings
+        self.source_var.set(s.mail_source)
         self.unseen_var.set(s.only_unseen)
         self.mark_var.set(s.mark_as_read)
         self.sqlite_var.set(s.sqlite_enabled)
@@ -452,6 +471,7 @@ class TgosBackendApp:
         s = self.settings
         return dataclasses.replace(
             s,
+            mail_source=self.source_var.get() or s.mail_source,
             lookback_days=to_int(self.lookback_var, s.lookback_days, 0, 365),
             watch_interval=to_int(self.interval_var, s.watch_interval, 10, 86400),
             only_unseen=self.unseen_var.get(),
@@ -461,16 +481,40 @@ class TgosBackendApp:
         )
 
     def _refresh_header(self) -> None:
-        err = validate_gmail_credentials(self.settings)
-        if err:
-            self.header_gmail_var.set("Gmail：未設定")
-            self.header_gmail_lbl.configure(foreground="#b91c1c")
+        eff = self._effective_settings()
+        err = validate_mail_settings(eff)
+        if eff.mail_source == "outlook":
+            if err:
+                self.header_gmail_var.set("Outlook：不可用")
+                self.header_gmail_lbl.configure(foreground="#b91c1c")
+            else:
+                acct = eff.outlook_account or "預設帳號"
+                folder = eff.outlook_folder or "INBOX"
+                self.header_gmail_var.set(f"Outlook：{acct} / {folder}")
+                self.header_gmail_lbl.configure(foreground="#15803d")
         else:
-            self.header_gmail_var.set(f"Gmail：{self.settings.gmail_email}")
-            self.header_gmail_lbl.configure(foreground="#15803d")
+            if err:
+                self.header_gmail_var.set("Gmail：未設定")
+                self.header_gmail_lbl.configure(foreground="#b91c1c")
+            else:
+                self.header_gmail_var.set(f"Gmail：{eff.gmail_email}")
+                self.header_gmail_lbl.configure(foreground="#15803d")
         self.header_db_var.set(
             f"SQLite：{'啟用' if self.settings.sqlite_enabled else '停用'}｜"
             f"Access：{'啟用' if self.settings.access_enabled else '停用'}")
+
+    def _detect_outlook_accounts(self) -> None:
+        def done(accounts: list[str]) -> None:
+            if not accounts:
+                messagebox.showinfo("偵測結果", "未偵測到 Classic Outlook 信箱帳號（請確認 Outlook 已設定帳號）。")
+                return
+            logger.info("偵測到 Outlook 信箱：%s", ", ".join(accounts))
+            acct_var = self.env_vars.get("OUTLOOK_ACCOUNT")
+            if acct_var is not None and not str(acct_var.get()).strip():
+                acct_var.set(accounts[0])
+            messagebox.showinfo("偵測結果", "偵測到以下 Outlook 信箱：\n" + "\n".join(accounts))
+
+        self._run_task("偵測本機 Outlook 信箱", list_outlook_accounts, done)
 
     def _refresh_paths_label(self) -> None:
         def info(p: Path) -> str:
@@ -544,7 +588,7 @@ class TgosBackendApp:
 
     def _do_dry_run(self) -> None:
         s, force = self._effective_settings(), self.force_var.get()
-        self._run_task("預覽搜尋", lambda: run_gmail_sync(s, dry_run=True, force=force), self._show_report)
+        self._run_task("預覽搜尋", lambda: run_mail_sync(s, dry_run=True, force=force), self._show_report)
 
     def _do_once(self) -> None:
         s, force = self._effective_settings(), self.force_var.get()
@@ -554,15 +598,15 @@ class TgosBackendApp:
             self._refresh_paths_label()
             self._refresh_db_viewer()
 
-        self._run_task("執行一次同步", lambda: run_gmail_sync(s, dry_run=False, force=force), done)
+        self._run_task("執行一次同步", lambda: run_mail_sync(s, dry_run=False, force=force), done)
 
     def _start_watch(self) -> None:
         if self.busy or self.watching:
             return
         s, force = self._effective_settings(), self.force_var.get()
-        err = validate_gmail_credentials(s)
+        err = validate_mail_settings(s)
         if err:
-            messagebox.showerror("Gmail 尚未設定", err)
+            messagebox.showerror("收信設定尚未完成", err)
             return
         self.watching = True
         self.watch_stop.clear()
@@ -575,7 +619,7 @@ class TgosBackendApp:
         while not self.watch_stop.is_set():
             self.root.after(0, lambda: self._set_status("輪詢中：同步執行中…"))
             try:
-                report = run_gmail_sync(s, dry_run=False, force=force)
+                report = run_mail_sync(s, dry_run=False, force=force)
                 self.root.after(0, lambda r=report: self._on_watch_cycle(r))
             except Exception as e:  # noqa: BLE001
                 logger.exception("輪詢同步失敗")
